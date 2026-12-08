@@ -1,5 +1,5 @@
-// Camada de mapa: inicializa o Leaflet, mantém as camadas base (claro/escuro)
-// e redesenha marcadores e traçado reagindo ao estado.
+// Camada de mapa: inicializa o Leaflet, aplica o modo noturno e redesenha
+// marcadores e traçado reagindo ao estado.
 
 import { CONFIG } from './config.js';
 import { isClosedPolygon } from './geo.js';
@@ -12,16 +12,47 @@ import {
   closePolygon,
 } from './state.js';
 
+const COR_SINAL = '#ff5a1f';
+const TAMANHO_TILE = 256;
+
+const pino = (origem) =>
+  L.divIcon({
+    className: '',
+    html: `<div class="pino${origem ? ' pino-origem' : ''}"></div>`,
+    iconSize: [14, 14],
+    iconAnchor: [7, 7],
+    popupAnchor: [0, -10],
+  });
+
 export function createMap() {
+  const limites = L.latLngBounds(CONFIG.worldBounds);
+
   // zoomAnimation desativada: em alguns ambientes o evento transitionend
   // não dispara e o zoom animado trava, deixando os controles +/− mortos.
-  // O zoom instantâneo funciona em qualquer ambiente.
-  const map = L.map('map', { zoomAnimation: false })
-    .setView(CONFIG.defaultCenter, CONFIG.defaultZoom);
+  const map = L.map('map', {
+    zoomAnimation: false,
+    maxBounds: limites,
+    maxBoundsViscosity: 1.0, // borda "dura": não deixa arrastar para fora do mundo
+    worldCopyJump: false,
+  }).setView(CONFIG.defaultCenter, CONFIG.defaultZoom);
+  map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
 
-  const camadaClara = L.tileLayer(CONFIG.tiles.light.url, CONFIG.tiles.light.options);
-  const camadaEscura = L.tileLayer(CONFIG.tiles.dark.url, CONFIG.tiles.dark.options);
-  camadaClara.addTo(map);
+  // noWrap + bounds: desenha um único mundo, sem cópias à esquerda/direita.
+  L.tileLayer(CONFIG.tiles.url, {
+    ...CONFIG.tiles.options,
+    noWrap: true,
+    bounds: limites,
+  }).addTo(map);
+
+  // Zoom mínimo dinâmico: o mundo sempre cobre a área visível do mapa, então
+  // nunca sobra faixa vazia nas laterais nem aparece "outro mundo" ao lado.
+  function ajustarZoomMinimo() {
+    const { x, y } = map.getSize();
+    const minZoom = Math.ceil(Math.log2(Math.max(x, y) / TAMANHO_TILE));
+    map.setMinZoom(Math.max(0, minZoom));
+  }
+  ajustarZoomMinimo();
+  map.on('resize', ajustarZoomMinimo);
 
   const overlay = L.layerGroup().addTo(map);   // linha / polígono
   const marcadores = L.layerGroup().addTo(map); // pinos
@@ -31,53 +62,70 @@ export function createMap() {
     const coords = points.map((p) => [p.lat, p.lng]);
     if (isClosedPolygon(points)) {
       L.polygon(coords, {
-        color: 'green',
-        fillColor: '#90ee90',
-        fillOpacity: 0.4,
+        color: COR_SINAL,
+        weight: 2,
+        fillColor: COR_SINAL,
+        fillOpacity: 0.15,
       }).addTo(overlay);
     } else if (points.length > 1) {
-      L.polyline(coords, { color: '#2196F3', weight: 3 }).addTo(overlay);
+      L.polyline(coords, { color: COR_SINAL, weight: 2.5, dashArray: '6 6' }).addTo(overlay);
     }
   }
 
   function desenharMarcadores(points, originIndex) {
     marcadores.clearLayers();
-    points.forEach((p, index) => {
-      const marker = L.marker([p.lat, p.lng], { draggable: true }).addTo(marcadores);
+    // Num polígono fechado o último ponto repete o primeiro: não duplica o pino.
+    const total = isClosedPolygon(points) ? points.length - 1 : points.length;
+
+    for (let index = 0; index < total; index++) {
+      const p = points[index];
+      const isOrigem = index === originIndex;
+      const marker = L.marker([p.lat, p.lng], {
+        draggable: true,
+        icon: pino(isOrigem),
+      }).addTo(marcadores);
 
       marker.on('dragend', () => {
         const pos = marker.getLatLng();
         updatePoint(index, pos.lat, pos.lng);
       });
 
-      marker.bindPopup(criarPopup(index, index === originIndex));
-    });
+      marker.bindPopup(() => criarPopup(index, isOrigem));
+    }
   }
 
   function criarPopup(index, isOrigem) {
+    const { points } = getState();
+    const p = points[index];
     const div = document.createElement('div');
 
-    const btnOrigem = document.createElement('button');
-    btnOrigem.textContent = isOrigem ? '★ É a origem' : 'Definir como origem';
-    btnOrigem.disabled = isOrigem;
-    btnOrigem.onclick = () => setOrigin(index);
+    const coord = document.createElement('p');
+    coord.className = 'popup-coord';
+    coord.textContent = `${index + 1}  ${p.lat}, ${p.lng}`;
+    div.append(coord);
 
-    div.append(btnOrigem);
+    const botao = (texto, acao, classe) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = texto;
+      if (classe) b.className = classe;
+      b.onclick = () => {
+        map.closePopup();
+        acao();
+      };
+      div.append(b);
+      return b;
+    };
+
+    const btnOrigem = botao(isOrigem ? 'Origem' : 'Definir como origem', () => setOrigin(index));
+    btnOrigem.disabled = isOrigem;
 
     // No 1º ponto, com 3+ pontos e traçado aberto, oferece fechar o polígono.
-    const { points } = getState();
     if (index === 0 && points.length >= 3 && !isClosedPolygon(points)) {
-      const btnFechar = document.createElement('button');
-      btnFechar.textContent = '⬠ Fechar polígono';
-      btnFechar.onclick = () => closePolygon();
-      div.append(btnFechar);
+      botao('Fechar polígono', closePolygon);
     }
 
-    const btnExcluir = document.createElement('button');
-    btnExcluir.textContent = 'Excluir ponto';
-    btnExcluir.onclick = () => removePoint(index);
-
-    div.append(btnExcluir);
+    botao('Excluir ponto', () => removePoint(index), 'popup-perigo');
     return div;
   }
 
@@ -91,13 +139,7 @@ export function createMap() {
     map,
 
     setDark(on) {
-      if (on) {
-        map.removeLayer(camadaClara);
-        camadaEscura.addTo(map);
-      } else {
-        map.removeLayer(camadaEscura);
-        camadaClara.addTo(map);
-      }
+      map.getContainer().classList.toggle('noturno', on);
     },
 
     /** True se o clique caiu perto o bastante do 1º ponto para fechar o polígono. */
