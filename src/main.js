@@ -78,11 +78,10 @@ async function buscar() {
   }
 }
 
-document.getElementById('btnIrOrigem').addEventListener('click', buscar);
-
-// Permite pressionar Enter no campo de coordenada.
-document.getElementById('inputOrigem').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') document.getElementById('btnIrOrigem').click();
+// Botão "Buscar" e Enter no campo disparam o submit do formulário.
+document.getElementById('formBusca').addEventListener('submit', (e) => {
+  e.preventDefault();
+  buscar();
 });
 
 // Modo noturno.
@@ -91,7 +90,9 @@ document.getElementById('modoNoturno').addEventListener('change', (e) => {
 });
 
 // Ctrl+Z / Delete desfaz o último ponto.
+// Ignorado enquanto o usuário digita em um campo de texto.
 document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input[type="text"], textarea')) return;
   const desfazer = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z';
   const apagar = e.key === 'Delete';
   if ((desfazer || apagar) && getState().points.length > 0) {

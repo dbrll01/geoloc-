@@ -2,7 +2,7 @@
 // Quem desenha (mapa) e quem exibe a lista (ui) se inscrevem e reagem
 // automaticamente a qualquer mudança nos pontos.
 
-import { round6 } from './geo.js';
+import { round6, isClosedPolygon } from './geo.js';
 
 const listeners = new Set();
 
@@ -33,12 +33,18 @@ export function addPoint(lat, lng) {
 
 export function updatePoint(index, lat, lng) {
   if (!state.points[index]) return;
-  state.points[index] = { lat: round6(lat), lng: round6(lng) };
+  const fechado = isClosedPolygon(state.points);
+  const novo = { lat: round6(lat), lng: round6(lng) };
+  state.points[index] = novo;
+  // Polígono fechado: o último ponto é cópia do primeiro e acompanha o arraste.
+  if (fechado && index === 0) state.points[state.points.length - 1] = { ...novo };
   emit();
 }
 
 export function removePoint(index) {
   if (index < 0 || index >= state.points.length) return;
+  // Polígono fechado: excluir o 1º ponto também remove a cópia de fechamento.
+  if (index === 0 && isClosedPolygon(state.points)) state.points.pop();
   state.points.splice(index, 1);
 
   if (state.originIndex === index) state.originIndex = null;
